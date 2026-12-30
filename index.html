@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vedic Astrology Calculator</title>
+<style>
+  body { margin:0; padding:16px; background:#f1f5f9; font-family:'Segoe UI',Arial,sans-serif; }
+  main { max-width:934px; margin:auto; }
+  #result { overflow-x:auto; }
+  #status { margin:10px 0; font-size:13px; color:#334155; }
+</style>
+</head>
+<body>
+<main>
+  <div id="ui"></div>
+  <div id="status" role="status">Loading the calculator...</div>
+  <div id="result"></div>
+</main>
+<script>
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, options) => realFetch(input instanceof URL ? input.href : input, options);
+</script>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script type="module">
+import SwissEph from "https://cdn.jsdelivr.net/npm/swisseph-wasm@1.0.0/src/swisseph.js";
+
+// Stand-ins for the Colab modules, so astro.py runs unchanged
+const SETUP = `
+import sys, types, json, js
+
+def module(name, **attrs):
+    m = types.ModuleType(name)
+    m.__dict__.update(attrs)
+    sys.modules[name] = m
+    return m
+
+E = js.ephemeris
+
+def calc_ut(jd, body, flags=2):
+    return list(E.calc_ut(jd, body, flags).to_py()), flags
+
+def houses(jd, lat, lon, hs=b"P"):
+    r = E.houses(jd, lat, lon, hs.decode())
+    return list(r.cusps.to_py())[1:], list(r.ascmc.to_py())
+
+def houses_ex(jd, lat, lon, hs=b"P", flags=0):
+    cusps, ascmc = houses(jd, lat, lon, hs)
+    if flags & 65536:
+        # sidereal: remove the ayanamsa including nutation
+        shift = E.get_ayanamsa_ut(jd) + calc_ut(jd, -1, 0)[0][2]
+        cusps = [(c - shift) % 360 for c in cusps]
+    return cusps, ascmc
+
+module("swisseph",
+    SUN=0, MOON=1, MERCURY=2, VENUS=3, MARS=4, JUPITER=5, SATURN=6, MEAN_NODE=10,
+    FLG_SPEED=256, FLG_SIDEREAL=65536, SIDM_LAHIRI=1,
+    julday=lambda y, m, d, h: E.julday(y, m, d, h),
+    set_sid_mode=lambda mode, t0=0, a=0: E.set_sid_mode(mode, t0, a),
+    get_ayanamsa_ut=lambda jd: E.get_ayanamsa_ut(jd),
+    calc_ut=calc_ut, houses=houses, houses_ex=houses_ex)
+
+nothing = lambda *a, **k: None
+module("ipywidgets", Output=nothing)
+module("IPython")
+module("IPython.display", HTML=nothing, display=nothing)
+colab = module("google.colab", output=types.SimpleNamespace(register_callback=nothing))
+module("google", colab=colab)
+
+app = {}
+exec(js.astroSource, app)
+
+def run(payload):
+    return app["render_result_html"](app["calculate_chart"](json.loads(payload)))
+`;
+
+const $ = id => document.getElementById(id);
+const status = $("status");
+
+async function getSource() {
+  for (const url of ["astro.py", "https://raw.githubusercontent.com/jairaj100/ved/main/astro.py"]) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (r.ok) return await r.text();
+    } catch {}
+  }
+  throw new Error("astro.py was not found in the ved repository.");
+}
+
+try {
+  const ephemeris = new SwissEph();
+  const [source, py] = await Promise.all([getSource(), loadPyodide(), ephemeris.initSwissEph()]);
+  window.ephemeris = ephemeris;
+  window.astroSource = source;
+  py.runPython(SETUP);
+  const run = py.globals.get("run");
+
+  // The form in astro.py calls Colab to submit, so answer that call here
+  window.google = { colab: { kernel: { invokeFunction: (name, [payload]) => {
+    $("result").innerHTML = "";
+    status.textContent = "Calculating...";
+    setTimeout(() => {
+      try {
+        $("result").innerHTML = run(JSON.stringify(payload));
+        status.textContent = "";
+      } catch (e) {
+        status.textContent = "Error: " + e.message.trim().split("\n").pop();
+      }
+    }, 50);
+  } } } };
+
+  $("ui").innerHTML = py.runPython('app["ui_html"]');
+  // Scripts added this way do not run by themselves
+  for (const old of $("ui").querySelectorAll("script")) {
+    const script = document.createElement("script");
+    script.textContent = old.textContent;
+    old.replaceWith(script);
+  }
+  status.textContent = "";
+} catch (e) {
+  status.textContent = "Could not load: " + e.message;
+}
+</script>
+</body>
+</html>
